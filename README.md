@@ -27,6 +27,10 @@ Realtime karaoke app runs as one Next.js service:
 
 The portal uses a shared light Liquid Glass theme across its Next.js apps and standalone HTML pages. See [the design analysis and implementation notes](docs/portal-liquid-glass.md) for coverage, architecture and validation. Run `npm run test:portal -w @karaoke/frontend` for navigation, search and saved-app checks.
 
+## Rubik 2×2
+
+Mở `/rubik` để nhập sáu mặt, kiểm tra trạng thái và nhận lời giải riêng theo từng lượt xoay. Có bộ sáu ảnh mẫu, lấy màu từ ảnh/camera, sơ đồ cập nhật và tự lưu màu trên thiết bị. Xem [hướng dẫn và cách ghép ảnh mẫu](docs/rubik-2x2.md). Chạy `npm run test:rubik -w @karaoke/frontend` để kiểm tra bộ giải.
+
 ## Bản đồ phong thuỷ
 
 Mở `/phong-thuy` hoặc chọn **Bản đồ phong thuỷ** trong nhóm **Tiện ích mỗi ngày**. Đặt nhiều la bàn, phác thảo nhà theo mét và đánh dấu hướng cửa chính, bếp, lối vào. Bản vẽ tự lưu trên thiết bị và có thể xuất/nhập JSON. Xem [hướng dẫn sử dụng và kiểm tra](docs/phong-thuy.md).
