@@ -1181,6 +1181,10 @@ export default function StockPage() {
                         const txs = groupedTransactions[symbol].sort((a: Transaction, b: Transaction) => b.id - a.id);
                         const price = currentPrices[symbol];
                         const currentPriceValue = price?.current || 0;
+                        const symbolHoldTxs = txs.filter((tx: Transaction) => tx.status === "HOLD");
+                        const symbolHeldQuantity = symbolHoldTxs.reduce((sum: number, tx: Transaction) => sum + tx.quantity, 0);
+                        const symbolInvestment = symbolHoldTxs.reduce((sum: number, tx: Transaction) => sum + tx.price * tx.quantity, 0);
+                        const symbolMarketValue = symbolHoldTxs.reduce((sum: number, tx: Transaction) => sum + (currentPriceValue > 0 ? currentPriceValue : tx.price) * tx.quantity, 0);
                         const isRecentlyChanged = recentlyUpdatedSymbols[symbol];
 
                         return (
@@ -1221,6 +1225,21 @@ export default function StockPage() {
                                                     </div>
                                                 )}
                                             </div>
+                                        </div>
+                                    </div>
+
+                                    <div className="mt-3 grid grid-cols-3 gap-2 sm:mt-0 sm:ml-auto sm:mr-6 sm:min-w-[390px]">
+                                        <div className="rounded-xl border border-slate-800 bg-slate-950/40 px-3 py-2">
+                                            <span className="block text-[9px] font-black uppercase text-slate-500">Đang nắm</span>
+                                            <span className="mt-1 block text-sm font-black text-white">{symbolHeldQuantity.toLocaleString("vi-VN")}</span>
+                                        </div>
+                                        <div className="rounded-xl border border-slate-800 bg-slate-950/40 px-3 py-2">
+                                            <span className="block text-[9px] font-black uppercase text-slate-500">Tổng giá mua</span>
+                                            <span className="mt-1 block text-sm font-black text-slate-200">{formatMoney(symbolInvestment)}</span>
+                                        </div>
+                                        <div className="rounded-xl border border-slate-800 bg-slate-950/40 px-3 py-2">
+                                            <span className="block text-[9px] font-black uppercase text-slate-500">Giá trị thị trường</span>
+                                            <span className="mt-1 block text-sm font-black text-cyan-300">{formatMoney(symbolMarketValue)}</span>
                                         </div>
                                     </div>
 
