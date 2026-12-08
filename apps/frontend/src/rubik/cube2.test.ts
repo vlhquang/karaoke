@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { applyMove, applyMoves, cloneFaces, COLOR_KEYS, FACE_ORDER, inverseMove, isSolved, rotateFace, solvedFaces, solveCube, validateCube, type FaceKey, type Faces, type Move } from "./cube2";
+import { adjacentUpFaces, applyMove, applyMoves, cloneFaces, COLOR_KEYS, FACE_ORDER, inverseMove, isSolved, reorientCube, rotateFace, solvedFaces, solveCube, validateCube, type FaceKey, type Faces, type Move } from "./cube2";
 import { EXAMPLE_PHOTOS, PHOTO_EXAMPLE } from "./example2";
 import { estimateColor } from "./color-sampling";
 
@@ -91,4 +91,22 @@ test("classify sticker colors, including fluorescent yellow and cool white", () 
     [130, 145, 140, "white"], [183, 151, 37, "yellow"],
   ];
   samples.forEach(([r, g, b, expected]) => assert.equal(estimateColor(r, g, b), expected));
+});
+
+test("all 24 main-face orientations preserve colors, turn direction and solvability", () => {
+  const reference = solvedFaces();
+  assert.deepEqual(reorientCube(PHOTO_EXAMPLE, "F", "U"), PHOTO_EXAMPLE);
+  let orientations = 0;
+  for (const front of FACE_ORDER) for (const up of adjacentUpFaces(front)) {
+    const held = reorientCube(PHOTO_EXAMPLE, front, up), heldReference = reorientCube(reference, front, up);
+    assert.ok(validateCube(held).ok);
+    assert.ok(isSolved(applyMoves(held, solveCube(held))));
+    for (const oldFace of FACE_ORDER) {
+      const newFace = FACE_ORDER.find(face => heldReference[face][0] === reference[oldFace][0])!;
+      assert.deepEqual(reorientCube(applyMove(PHOTO_EXAMPLE, oldFace), front, up), applyMove(held, newFace), `${front}/${up}: ${oldFace} maps to ${newFace}`);
+    }
+    orientations++;
+  }
+  assert.equal(orientations, 24);
+  assert.throws(() => reorientCube(PHOTO_EXAMPLE, "F", "B"), /phải kề/);
 });

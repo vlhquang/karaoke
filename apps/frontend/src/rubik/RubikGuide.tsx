@@ -2,253 +2,135 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
-import { Camera, Check, CheckCircle2, ChevronLeft, ChevronRight, CircleHelp, Copy, Cuboid, ImagePlus, LoaderCircle, Pause, Play, RotateCcw, ScanLine, Sparkles, Upload, X } from "lucide-react";
-import { applyMove, applyMoves, cloneFaces, COLORS, COLOR_KEYS, describeMove, FACE_NAMES, FACE_ORDER, isSolved, rotateFace, validateCube, type ColorKey, type FaceKey, type Faces, type Move } from "./cube2";
-import { EXAMPLE_PHOTOS, PHOTO_EXAMPLE } from "./example2";
-import { sampleSticker, type Point } from "./color-sampling";
+import { Check, CheckCircle2, ChevronLeft, ChevronRight, Cuboid, LoaderCircle, RotateCcw, Sparkles } from "lucide-react";
+import { adjacentUpFaces, applyMove, applyMoves, cloneFaces, COLORS, COLOR_KEYS, DEFAULT_UP, describeMove, FACE_NAMES, FACE_ORDER, isSolved, reorientCube, validateCube, type FaceKey, type Faces, type Move } from "./cube2";
+import { PHOTO_EXAMPLE } from "./example2";
+import { SCAN_STEPS } from "./scan2";
 import { CubeNet, CubeView } from "./Cube2View";
 import { MoveComparison, MoveReference } from "./MoveDiagram";
+import Cube3D from "./Cube3D";
+import FaceScanner from "./FaceScanner";
 import "./rubik2.css";
 
-const Basics3x3 = dynamic(() => import("./RubikGuide3x3"), { loading: () => <p className="r2-loading">Đang mở hướng dẫn 3×3…</p> });
-const STORAGE_KEY = "portal-rubik2-draft-v1";
+const Basics3x3 = dynamic(() => import("./RubikGuide3x3"));
+const STORAGE_KEY = "portal-rubik2-draft-v2";
 const blankFaces = (): Faces => Object.fromEntries(FACE_ORDER.map(face => [face, Array(4).fill("white")])) as Faces;
-const SCAN_HELP: Record<FaceKey, string> = {
-  F: "Chọn một mặt làm mặt trước F. Ghi nhớ cạnh trên của mặt này; các bước tiếp theo dùng cùng một cách cầm.",
-  R: "Từ cách cầm ban đầu, quay cả khối để thấy mặt phải. Cạnh trên của khối vẫn ở trên ảnh.",
-  B: "Nhìn thẳng vào mặt sau. Cạnh trên của khối vẫn ở trên ảnh; không lật ngược ảnh.",
-  L: "Nhìn thẳng vào mặt trái. Cạnh trên của khối vẫn ở trên ảnh.",
-  U: "Từ cách cầm ban đầu, nghiêng khối để nhìn mặt trên. Cạnh giáp mặt trước F nằm ở dưới ảnh.",
-  D: "Từ cách cầm ban đầu, nghiêng khối để nhìn mặt dưới. Cạnh giáp mặt trước F nằm ở trên ảnh.",
-};
-type Stage = "input" | "review" | "solve";
-type Photo = { url: string; canvas: HTMLCanvasElement; face: FaceKey; points: (Point | null)[] };
+const STAGES = ["Quét 6 mặt", "Xem khối 3D", "Chọn mặt chính", "Hướng dẫn xoay"];
+function ColorFace({ colors, label }: { colors: Faces[FaceKey]; label: string }) {
+  return <span className="r2-swatch-face" role="img" aria-label={`${label}: ${colors.map(color => COLORS[color].label).join(", ")}`}>{colors.map((color, i) => <span key={i} style={{ backgroundColor: COLORS[color].hex }} />)}</span>;
+}
 
 export default function RubikGuide() {
   const [mode, setMode] = useState<2 | 3>(2);
-  const [stage, setStage] = useState<Stage>("input");
+  const [stage, setStage] = useState(1);
   const [faces, setFaces] = useState<Faces>(blankFaces);
   const [confirmed, setConfirmed] = useState<FaceKey[]>([]);
-  const [currentFace, setCurrentFace] = useState<FaceKey>("F");
-  const [brush, setBrush] = useState<ColorKey>("white");
-  const [example, setExample] = useState(false);
-  const [photo, setPhoto] = useState<Photo | null>(null);
-  const [sampleIndex, setSampleIndex] = useState(0);
-  const [cameraState, setCameraState] = useState<"closed" | "opening" | "open">("closed");
-  const [message, setMessage] = useState("");
-  const [error, setError] = useState("");
+  const [scanIndex, setScanIndex] = useState(0);
+  const [front, setFront] = useState<FaceKey>("F");
+  const [up, setUp] = useState<FaceKey>("U");
   const [moves, setMoves] = useState<Move[] | null>(null);
-  const [cursor, setCursor] = useState(0);
   const [solving, setSolving] = useState(false);
-  const [playing, setPlaying] = useState(false);
-  const [speed, setSpeed] = useState(1800);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
   const [hydrated, setHydrated] = useState(false);
   const [saveStatus, setSaveStatus] = useState("");
-  const fileRef = useRef<HTMLInputElement>(null);
-  const videoRef = useRef<HTMLVideoElement>(null);
-  const streamRef = useRef<MediaStream | null>(null);
-  const cameraRequest = useRef(0);
-  const imageRequest = useRef(0);
   const workerRef = useRef<Worker | null>(null);
-  const headingRef = useRef<HTMLHeadingElement>(null);
+  const stageHeading = useRef<HTMLHeadingElement>(null);
   const validation = useMemo(() => validateCube(faces), [faces]);
-  const ready = confirmed.length === 6 && validation.ok;
+  const allScanned = confirmed.length === 6;
+  const ready = allScanned && validation.ok;
+  const oriented = useMemo(() => reorientCube(faces, front, up), [faces, front, up]);
   const frames = useMemo(() => {
-    const states = [faces];
+    const states = [oriented];
     for (const move of moves ?? []) states.push(applyMove(states[states.length - 1], move));
     return states;
-  }, [faces, moves]);
-  const displayedFaces = frames[cursor] ?? faces;
-  const afterNextMove = frames[cursor + 1];
-  const nextMove = moves?.[cursor];
-  const complete = moves !== null && cursor === moves.length;
+  }, [oriented, moves]);
+  const groups = useMemo(() => {
+    const result: { start: number; moves: Move[] }[] = [];
+    for (let start = 0; start < (moves?.length ?? 0); start += 3) result.push({ start, moves: moves!.slice(start, start + 3) });
+    return result;
+  }, [moves]);
 
   useEffect(() => {
     try {
-      const raw = localStorage.getItem(STORAGE_KEY);
+      const raw = localStorage.getItem(STORAGE_KEY) ?? localStorage.getItem("portal-rubik2-draft-v1");
       if (raw) {
         const draft = JSON.parse(raw);
-        if (draft.version === 1 && FACE_ORDER.every(face => Array.isArray(draft.faces?.[face]) && draft.faces[face].length === 4 && draft.faces[face].every((c: ColorKey) => COLOR_KEYS.includes(c)))) {
-          setFaces(draft.faces);
-          setConfirmed(FACE_ORDER.filter(face => Array.isArray(draft.confirmed) && draft.confirmed.includes(face)));
-          setExample(draft.example === true);
+        if (FACE_ORDER.every(face => Array.isArray(draft.faces?.[face]) && draft.faces[face].length === 4 && draft.faces[face].every((c: unknown) => COLOR_KEYS.includes(c as never)))) {
+          const saved = SCAN_STEPS.map(s => s.face).filter(face => Array.isArray(draft.confirmed) && draft.confirmed.includes(face));
+          setFaces(draft.faces); setConfirmed(saved);
+          setScanIndex(Math.max(0, SCAN_STEPS.findIndex(s => !saved.includes(s.face))));
+          if (saved.length === 6) setStage(draft.stage === 3 || draft.stage === 4 ? 3 : 2);
+          const main: FaceKey = FACE_ORDER.includes(draft.front) ? draft.front : "F";
+          setFront(main); setUp(adjacentUpFaces(main).includes(draft.up) ? draft.up : DEFAULT_UP[main]);
         }
       }
-    } catch { setSaveStatus("Không lưu được trên trình duyệt này. Bạn vẫn có thể giải khối."); }
+    } catch { /* A corrupt draft starts a fresh scan. */ }
     setHydrated(true);
   }, []);
   useEffect(() => {
     if (!hydrated) return;
-    try { localStorage.setItem(STORAGE_KEY, JSON.stringify({ version: 1, faces, confirmed, example })); setSaveStatus("Màu đã lưu trên thiết bị"); }
-    catch { setSaveStatus("Không lưu được trên trình duyệt này. Bạn vẫn có thể giải khối."); }
-  }, [faces, confirmed, example, hydrated]);
-  useEffect(() => () => { cameraRequest.current++; imageRequest.current++; streamRef.current?.getTracks().forEach(track => track.stop()); workerRef.current?.terminate(); }, []);
-  useEffect(() => () => { if (photo) URL.revokeObjectURL(photo.url); }, [photo?.url]);
-  useEffect(() => {
-    if (cameraState !== "open" || !videoRef.current || !streamRef.current) return;
-    videoRef.current.srcObject = streamRef.current;
-    void videoRef.current.play().catch(() => { stopCamera(); setError("Không phát được camera. Bạn có thể tải ảnh hoặc nhập màu bằng tay."); });
-  }, [cameraState]);
-  useEffect(() => {
-    if (!playing || !moves || cursor >= moves.length) { setPlaying(false); return; }
-    const timer = setTimeout(() => setCursor(value => Math.min(value + 1, moves.length)), speed);
-    return () => clearTimeout(timer);
-  }, [playing, cursor, moves, speed]);
-  useEffect(() => { if (stage !== "input") headingRef.current?.focus({ preventScroll: true }); }, [stage]);
-  useEffect(() => {
-    const pause = () => { if (document.hidden) setPlaying(false); };
-    document.addEventListener("visibilitychange", pause);
-    return () => document.removeEventListener("visibilitychange", pause);
-  }, []);
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify({ version: 2, faces, confirmed, front, up, stage })); setSaveStatus("Đã lưu màu trên thiết bị"); }
+    catch { setSaveStatus("Trình duyệt chưa cho phép lưu. Bạn vẫn có thể tiếp tục."); }
+  }, [hydrated, faces, confirmed, front, up, stage]);
+  useEffect(() => () => { workerRef.current?.terminate(); }, []);
+  useEffect(() => { stageHeading.current?.focus({ preventScroll: true }); }, [stage]);
 
-  function stopCamera() {
-    cameraRequest.current++;
-    imageRequest.current++;
-    streamRef.current?.getTracks().forEach(track => track.stop()); streamRef.current = null;
-    setCameraState("closed");
-  }
-  function invalidate() {
-    workerRef.current?.terminate(); workerRef.current = null;
-    setSolving(false); setMoves(null); setCursor(0); setPlaying(false); setError("");
-  }
-  function selectFace(face: FaceKey) {
-    imageRequest.current++; stopCamera(); setPhoto(null); setCurrentFace(face); setSampleIndex(0); setMessage(""); setError("");
-  }
-  function editFace(cells: ColorKey[]) {
-    invalidate(); setExample(false);
-    setFaces(previous => ({ ...previous, [currentFace]: cells }));
-    setConfirmed(previous => previous.filter(face => face !== currentFace));
+  function clearSolution() { workerRef.current?.terminate(); workerRef.current = null; setMoves(null); setSolving(false); setError(""); }
+  function go(next: number) { setStage(next); setError(""); setNotice(""); window.scrollTo({ top: 0, behavior: "instant" }); }
+  function saveScan(colors: Faces[FaceKey]) {
+    clearSolution();
+    const face = SCAN_STEPS[scanIndex].face;
+    setFaces(previous => ({ ...previous, [face]: [...colors] }));
+    setConfirmed(previous => [...new Set([...previous, face])]);
+    setNotice(`Đã lưu màu mặt ${scanIndex + 1}/6.`);
+    if (scanIndex < 5) setScanIndex(scanIndex + 1); else go(2);
   }
   function loadExample() {
-    imageRequest.current++; stopCamera(); setPhoto(null); invalidate();
-    setFaces(cloneFaces(PHOTO_EXAMPLE)); setConfirmed([...FACE_ORDER]); setExample(true); setCurrentFace("F"); setStage("input");
-    setMessage("Đã nạp 24 ô từ sáu ảnh mẫu. Kiểm tra sơ đồ rồi chọn “Kiểm tra khối”.");
+    clearSolution(); setFaces(cloneFaces(PHOTO_EXAMPLE)); setConfirmed(SCAN_STEPS.map(s => s.face)); setFront("F"); setUp("U"); setScanIndex(0); go(2);
+    setNotice("Đã nạp đủ màu từ sáu ảnh mẫu. Kéo khối để đối chiếu các mặt.");
   }
-  function reset() {
-    imageRequest.current++; stopCamera(); setPhoto(null); invalidate(); setFaces(blankFaces()); setConfirmed([]); setExample(false); setStage("input"); setCurrentFace("F"); setMessage("Đã tạo khối mới. Nhập màu và xác nhận lần lượt sáu mặt.");
-  }
-  function confirmFace() {
-    const updated = [...new Set([...confirmed, currentFace])];
-    setConfirmed(updated);
-    const next = FACE_ORDER.find(face => !updated.includes(face));
-    if (next) { selectFace(next); setMessage(`Đã xác nhận mặt ${currentFace}. Tiếp theo: mặt ${next} · ${FACE_NAMES[next].toLowerCase()}.`); }
-    else { setPhoto(null); setMessage("Đã xác nhận đủ sáu mặt. Kiểm tra số lượng màu và sơ đồ trước khi giải."); }
-  }
-  async function openCamera() {
-    setError(""); setPhoto(null); imageRequest.current++;
-    if (!navigator.mediaDevices?.getUserMedia) { setError("Địa chỉ này chưa hỗ trợ camera. Hãy dùng HTTPS, localhost, hoặc tải ảnh lên."); return; }
-    const request = ++cameraRequest.current; setCameraState("opening");
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 } }, audio: false });
-      if (request !== cameraRequest.current) { stream.getTracks().forEach(track => track.stop()); return; }
-      streamRef.current?.getTracks().forEach(track => track.stop()); streamRef.current = stream; setCameraState("open");
-    } catch { if (request === cameraRequest.current) { setCameraState("closed"); setError("Chưa mở được camera. Cấp quyền camera, tải ảnh hoặc nhập màu bằng tay để tiếp tục."); } }
-  }
-  function acceptPhoto(canvas: HTMLCanvasElement, url: string, points: (Point | null)[]) {
-    const context = canvas.getContext("2d", { willReadFrequently: true }); if (!context) { URL.revokeObjectURL(url); setError("Không đọc được ảnh. Hãy thử ảnh khác hoặc nhập màu bằng tay."); return; }
-    stopCamera(); setPhoto({ canvas, url, face: currentFace, points }); setSampleIndex(0);
-    if (points.every(Boolean)) editFace(points.map(point => sampleSticker(context, point!)));
-    setMessage("Ảnh chỉ được xử lý trên thiết bị. Kiểm tra màu và sửa bằng bảng màu trước khi xác nhận.");
-  }
-  function processFile(file: File) {
-    setError("");
-    if (!file.type.startsWith("image/")) { setError("Hãy chọn một tệp ảnh."); return; }
-    if (file.size > 25 * 1024 * 1024) { setError("Ảnh lớn hơn 25 MB. Hãy chọn ảnh nhỏ hơn."); return; }
-    const request = ++imageRequest.current, url = URL.createObjectURL(file), image = new Image();
-    image.onload = () => {
-      if (request !== imageRequest.current) { URL.revokeObjectURL(url); return; }
-      const canvas = document.createElement("canvas"), scale = Math.min(1, 1400 / Math.max(image.naturalWidth, image.naturalHeight));
-      canvas.width = Math.max(1, Math.round(image.naturalWidth * scale)); canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
-      const context = canvas.getContext("2d");
-      if (!context) { URL.revokeObjectURL(url); setError("Không đọc được ảnh trên thiết bị này."); return; }
-      context.drawImage(image, 0, 0, canvas.width, canvas.height); acceptPhoto(canvas, url, [null, null, null, null]);
-    };
-    image.onerror = () => { URL.revokeObjectURL(url); if (request === imageRequest.current) setError("Không đọc được định dạng ảnh này. Hãy dùng JPG, PNG hoặc WebP."); };
-    image.src = url;
-  }
-  function samplePhoto(point: Point) {
-    if (!photo || photo.face !== currentFace) return;
-    const context = photo.canvas.getContext("2d", { willReadFrequently: true }); if (!context) return;
-    const cells = [...faces[currentFace]]; cells[sampleIndex] = sampleSticker(context, point); editFace(cells);
-    setPhoto(previous => previous ? { ...previous, points: previous.points.map((p, i) => i === sampleIndex ? point : p) } : null);
-    setSampleIndex((sampleIndex + 1) % 4);
-  }
-  function capture() {
-    const video = videoRef.current; if (!video?.videoWidth) return;
-    const request = ++imageRequest.current;
-    const side = Math.min(video.videoWidth, video.videoHeight), canvas = document.createElement("canvas");
-    canvas.width = canvas.height = Math.min(1200, side);
-    const context = canvas.getContext("2d"); if (!context) return;
-    context.drawImage(video, (video.videoWidth - side) / 2, (video.videoHeight - side) / 2, side, side, 0, 0, canvas.width, canvas.height);
-    canvas.toBlob(blob => { if (blob && request === imageRequest.current) acceptPhoto(canvas, URL.createObjectURL(blob), [{ x: .32, y: .32 }, { x: .68, y: .32 }, { x: .32, y: .68 }, { x: .68, y: .68 }]); }, "image/jpeg", .9);
-  }
-  function beginSolve() {
-    if (!ready) { setError("Hãy xác nhận đủ sáu mặt và sửa các lỗi màu trước khi giải."); return; }
-    stopCamera(); setPlaying(false); setMessage(""); setStage("solve"); setSolving(true); setError(""); setMoves(null); setCursor(0);
-    workerRef.current?.terminate();
+  function edit(face: FaceKey) { clearSolution(); setScanIndex(SCAN_STEPS.findIndex(s => s.face === face)); go(1); }
+  function selectMain(face: FaceKey) { clearSolution(); setFront(face); setUp(DEFAULT_UP[face]); }
+  function reset() { clearSolution(); setFaces(blankFaces()); setConfirmed([]); setFront("F"); setUp("U"); setScanIndex(0); go(1); }
+  function solve() {
+    if (!ready) return;
+    clearSolution(); go(4); setSolving(true);
     try {
       const worker = new Worker(new URL("./solver.worker.ts", import.meta.url)); workerRef.current = worker;
       worker.onmessage = (event: MessageEvent<{ moves?: Move[]; error?: string }>) => {
         if (workerRef.current !== worker) return;
-        setSolving(false); worker.terminate(); workerRef.current = null;
+        worker.terminate(); workerRef.current = null; setSolving(false);
         if (event.data.error) { setError(event.data.error); return; }
-        const solution = event.data.moves;
-        if (!solution || !isSolved(applyMoves(faces, solution))) { setError("Không xác minh được lời giải. Hãy kiểm tra lại màu và thử lại."); return; }
-        setMoves(solution);
+        const result = event.data.moves;
+        if (!result || !isSolved(applyMoves(oriented, result))) { setError("Chưa kiểm chứng được lời giải. Hãy kiểm tra lại sáu mặt."); return; }
+        setMoves(result);
       };
-      worker.onerror = () => { if (workerRef.current !== worker) return; worker.terminate(); workerRef.current = null; setSolving(false); setError("Không tải được bộ giải. Hãy tải lại trang rồi thử lại; màu đã nhập vẫn được lưu trên thiết bị."); };
-      worker.postMessage({ faces });
-    } catch { setSolving(false); setError("Trình duyệt chưa khởi động được bộ giải. Hãy thử Chrome, Safari hoặc Edge phiên bản mới."); }
+      worker.onerror = () => { if (workerRef.current === worker) { worker.terminate(); workerRef.current = null; setSolving(false); setError("Chưa khởi động được bộ giải. Hãy thử tạo hướng dẫn lại."); } };
+      worker.postMessage({ faces: oriented });
+    } catch { setSolving(false); setError("Chưa mở được bộ giải trên trình duyệt này. Hãy tải lại trang và thử lại."); }
   }
-  function goInput() { invalidate(); stopCamera(); setStage("input"); }
-  const setStep = (value: number) => { setPlaying(false); setCursor(Math.max(0, Math.min(value, moves?.length ?? 0))); };
 
-  return <>
-    <div className="r2-mode-switch" role="group" aria-label="Chọn loại Rubik"><button type="button" aria-pressed={mode === 2} onClick={() => { setMode(2); }}>Rubik 2×2 · Giải từ màu</button><button type="button" aria-pressed={mode === 3} onClick={() => { stopCamera(); setPlaying(false); setMode(3); }}>3×3 · Hướng dẫn cơ bản</button></div>
-    {mode === 3 ? <Basics3x3 /> : <main className="r2-page"><div className="r2-shell">
-      <header className="r2-intro"><div><span className="r2-eyebrow"><Cuboid size={17} aria-hidden="true" /> NHÀ MÌNH / RUBIK LAB</span><h1>Khối nhỏ.<br /><em>Từng lượt xoay rõ ràng.</em></h1><p>Nhập 6 mặt của Rubik 2×2. Kiểm tra màu, giữ đúng cách cầm và làm theo lời giải dành cho khối của bạn.</p></div><div className="r2-hero-art"><CubeView faces={PHOTO_EXAMPLE} /><span>2×2 · 8 viên góc · 24 ô màu</span></div></header>
-      <nav className="r2-stepper" aria-label="Các bước giải Rubik">{([{ id: "input", label: "Nhập sáu mặt" }, { id: "review", label: "Kiểm tra khối" }, { id: "solve", label: "Từng lượt xoay" }] as const).map((item, index) => <button type="button" key={item.id} aria-current={stage === item.id ? "step" : undefined} disabled={item.id === "review" ? !ready : item.id === "solve" ? moves === null && !solving : false} onClick={() => { setPlaying(false); stopCamera(); setMessage(""); setStage(item.id); }}><span>{index + 1}</span><b>{item.label}</b>{stage === item.id && <span className="r2-sr"> · hiện tại</span>}</button>)}</nav>
+  if (mode === 3) return <><div className="r2-mode-switch"><button type="button" onClick={() => setMode(2)}>Quay lại Rubik 2×2</button></div><Basics3x3 /></>;
+  return <main className="r2-page" data-ready={hydrated}><div className="r2-shell">
+    <header className="r2-intro"><div><span className="r2-eyebrow"><Cuboid size={18} aria-hidden="true" /> NHÀ MÌNH / RUBIK 2×2</span><h1>Quét màu.<br /><em>Xoay từng bước.</em></h1><p>Từ sáu mặt của khối thật đến hướng dẫn màu trước và sau mỗi lượt xoay.</p></div><div className="r2-header-actions"><button type="button" className="r2-button r2-secondary" onClick={loadExample}><Sparkles size={17} aria-hidden="true" /> Dùng 6 ảnh mẫu</button><button type="button" className="r2-text-button" onClick={() => setMode(3)}>Hướng dẫn 3×3</button></div></header>
+    <nav className="r2-stepper" aria-label="Bốn bước giải Rubik">{STAGES.map((label, index) => <button type="button" key={label} aria-current={stage === index + 1 ? "step" : undefined} disabled={index === 1 ? !allScanned : index === 2 ? !ready : index === 3 ? moves === null && !solving : false} onClick={() => go(index + 1)}><span>{index + 1}</span><b>{label}</b></button>)}</nav>
+    {!hydrated ? <div className="r2-loading" role="status">Đang đọc màu đã lưu…</div> : <>
+      {stage === 1 && <section className="r2-panel"><div className="r2-stage-title"><span className="r2-eyebrow">BƯỚC 1 · CHỤP HOẶC CHỌN ẢNH</span><h2 ref={stageHeading} tabIndex={-1}>Quét lần lượt sáu mặt</h2><p>Trên → Trước → Trái → Trái → Trái → Dưới. Camera nhận màu liên tục; bấm Tiếp theo để lưu mặt vừa quét.</p></div><div className="r2-scan-timeline" aria-label="Thứ tự sáu mặt">{SCAN_STEPS.map((s, i) => <button type="button" key={s.face} aria-current={scanIndex === i ? "step" : undefined} data-saved={confirmed.includes(s.face)} disabled={!confirmed.includes(s.face) && i > SCAN_STEPS.findIndex(item => !confirmed.includes(item.face)) && confirmed.length < 6} onClick={() => { setScanIndex(i); setNotice(""); }}><ColorFace colors={faces[s.face]} label={`Mặt ${i + 1}`} /><span>{i + 1}. {s.label}</span>{confirmed.includes(s.face) && <Check size={15} aria-label="Đã lưu" />}</button>)}</div><FaceScanner index={scanIndex} saved={confirmed.includes(SCAN_STEPS[scanIndex].face) ? faces[SCAN_STEPS[scanIndex].face] : undefined} onSave={saveScan} />{allScanned && <div className="r2-panel-foot"><span>Đã lưu đủ sáu mặt.</span><button type="button" className="r2-button r2-primary" onClick={() => go(2)}>Xem khối 3D <ChevronRight size={18} /></button></div>}</section>}
 
-      <MoveReference open={stage === "input"} faces={stage === "solve" && moves ? displayedFaces : ready ? faces : PHOTO_EXAMPLE} source={stage === "solve" && moves ? "trạng thái hiện tại" : ready ? "khối đã nhập" : "khối sáu ảnh mẫu"} />
+      {stage === 2 && <section className="r2-panel"><div className="r2-stage-title"><span className="r2-eyebrow">BƯỚC 2 · ĐỐI CHIẾU MÀU</span><h2 ref={stageHeading} tabIndex={-1}>Khối Rubik vừa quét</h2><p>Xoay mô hình để kiểm tra màu của cả sáu mặt. Bấm tên mặt trong sơ đồ nếu cần quét lại.</p></div><div className="r2-review-layout"><Cube3D faces={faces} /><div><CubeNet faces={faces} onFace={edit} /><div className="r2-validation" role="status">{validation.ok ? <><CheckCircle2 size={18} /> Đủ 24 ô màu, tám viên góc hợp lệ.</> : <span>{validation.errors.join(" ")}</span>}</div></div></div><div className="r2-panel-foot"><button type="button" className="r2-button r2-secondary" onClick={() => go(1)}><ChevronLeft size={18} /> Quay lại quét</button><button type="button" className="r2-button r2-primary" disabled={!ready} onClick={() => go(3)}>Chọn mặt chính <ChevronRight size={18} /></button></div></section>}
 
-      {stage === "input" && <>
-        <section className="r2-example-banner"><div className="r2-example-thumb"><img src="/rubik/examples/face-6.webp" width="80" height="80" alt="Mặt trước của khối Rubik 2×2 trong bộ ảnh mẫu" /></div><div><span className="r2-eyebrow">BẮT ĐẦU TỪ MỘT KHỐI THẬT</span><h2>Thử với sáu ảnh mẫu</h2><p>Đã đọc màu và ghép hướng từ bộ ảnh của bạn.</p></div><button className="r2-button r2-primary" type="button" onClick={loadExample}><Sparkles size={17} aria-hidden="true" /> Dùng 6 ảnh mẫu</button></section>
-        <section className="r2-panel"><div className="r2-panel-head"><div><span className="r2-eyebrow">NHẬP MÀU</span><h2>Sáu mặt, cùng một cách cầm</h2><p>Chọn màu rồi tô từng ô, hoặc dùng ảnh để lấy màu.</p></div><span className="r2-badge"><ScanLine size={16} aria-hidden="true" />{confirmed.length}/6 mặt đã xác nhận</span></div>
-          <div className="r2-face-tabs" role="group" aria-label="Mặt cần nhập">{FACE_ORDER.map(face => <button type="button" key={face} aria-pressed={currentFace === face} onClick={() => selectFace(face)}><b>{face}</b><span>{FACE_NAMES[face]}</span>{confirmed.includes(face) && <Check size={14} aria-label="Đã xác nhận" />}</button>)}</div>
-          <div className="r2-input-layout"><div className="r2-editor"><div className="r2-section-label"><h3>Mặt {currentFace} · {FACE_NAMES[currentFace].toLowerCase()}</h3><button type="button" className="r2-text-button" onClick={() => { editFace(rotateFace(faces[currentFace])); setPhoto(null); }}><RotateCcw size={16} aria-hidden="true" /> Xoay ảnh màu 90°</button></div><p className="r2-face-help">{SCAN_HELP[currentFace]}</p>
-            <div className="r2-edit-grid" aria-label={`Bốn ô mặt ${currentFace}`}>{faces[currentFace].map((color, index) => <button type="button" key={index} onClick={() => editFace(faces[currentFace].map((c, i) => i === index ? brush : c))} style={{ background: COLORS[color].hex, color: COLORS[color].ink }} aria-label={`Ô ${index + 1}, ${COLORS[color].label}; tô ${COLORS[brush].label}`}><small>{index + 1}</small><b>{COLORS[color].label}</b></button>)}</div>
-            <fieldset className="r2-palette"><legend>Màu đang tô: <b>{COLORS[brush].label}</b></legend><div>{COLOR_KEYS.map(color => <button type="button" key={color} aria-pressed={brush === color} onClick={() => setBrush(color)}><i style={{ background: COLORS[color].hex, color: COLORS[color].ink }}>{brush === color && <Check size={14} />}</i><span>{COLORS[color].label}</span></button>)}</div></fieldset>
-            <button type="button" className="r2-button r2-primary r2-confirm" onClick={confirmFace}><Check size={18} aria-hidden="true" /> Xác nhận mặt {currentFace}</button><p className="r2-muted">{confirmed.includes(currentFace) ? "Mặt này đã xác nhận. Tô lại sẽ yêu cầu xác nhận lại." : "Các ô trắng ban đầu là màu tạm. Hãy nhập đúng màu trước khi xác nhận."}</p>
-          </div><div className="r2-photo-column">
-            <div className="r2-section-label"><h3><ImagePlus size={18} aria-hidden="true" /> Lấy màu từ ảnh</h3>{(photo || cameraState !== "closed") && <button type="button" className="r2-icon-button" aria-label="Đóng ảnh hoặc camera" onClick={() => { stopCamera(); imageRequest.current++; setPhoto(null); }}><X size={18} /></button>}</div>
-            {cameraState === "open" ? <div className="r2-camera"><video ref={videoRef} muted playsInline aria-label="Camera mặt Rubik" /><div className="r2-camera-guide">{[1, 2, 3, 4].map(i => <span key={i}>{i}</span>)}</div><p>Đặt tâm 4 ô vào 4 dấu tròn</p></div> : photo ? <><p className="r2-muted">Chọn số ô, rồi chạm tâm ô tương ứng trên ảnh. Màu nhận diện có thể cần chỉnh lại.</p><div className="r2-sample-slots" role="group" aria-label="Chọn ô lấy mẫu">{[0, 1, 2, 3].map(i => <button type="button" key={i} aria-pressed={sampleIndex === i} onClick={() => setSampleIndex(i)}>Ô {i + 1}{photo.points[i] && <Check size={14} aria-label="Đã lấy mẫu" />}</button>)}</div><div className="r2-photo" role="button" tabIndex={0} aria-label={`Ảnh mặt ${currentFace}. Nhấp để lấy màu ô ${sampleIndex + 1}. Có thể dùng bảng màu để nhập bằng bàn phím.`} style={{ maxWidth: `${400 * photo.canvas.width / photo.canvas.height}px` }} onKeyDown={event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); samplePhoto(photo.points[sampleIndex] ?? { x: sampleIndex % 2 ? .68 : .32, y: sampleIndex < 2 ? .32 : .68 }); } }} onClick={event => { const rect = event.currentTarget.getBoundingClientRect(); samplePhoto({ x: (event.clientX - rect.left) / rect.width, y: (event.clientY - rect.top) / rect.height }); }}><img src={photo.url} alt={`Ảnh mặt ${currentFace} để lấy màu từng ô`} /><div className="r2-sample-markers" aria-hidden="true">{photo.points.map((point, i) => point && <span key={i} style={{ left: `${point.x * 100}%`, top: `${point.y * 100}%` }}>{i + 1}</span>)}</div></div></> : <div className="r2-photo-empty"><Camera size={34} aria-hidden="true" /><b>Chụp hoặc tải một mặt</b><span>Không cần cắt ảnh chính xác.<br />Chạm vào tâm 4 ô để lấy màu.</span><div className="r2-mini-grid" aria-hidden="true"><i>1</i><i>2</i><i>3</i><i>4</i></div></div>}
-            <div className="r2-photo-actions">{cameraState === "open" ? <button type="button" className="r2-button r2-primary" onClick={capture}><Camera size={17} aria-hidden="true" /> Chụp mặt {currentFace}</button> : <button type="button" className="r2-button r2-secondary" disabled={cameraState === "opening"} onClick={() => void openCamera()}>{cameraState === "opening" ? <LoaderCircle size={17} className="r2-spin" /> : <Camera size={17} aria-hidden="true" />}{cameraState === "opening" ? "Đang mở camera…" : "Mở camera"}</button>}<button type="button" className="r2-button r2-secondary" onClick={() => fileRef.current?.click()}><Upload size={17} aria-hidden="true" /> Tải ảnh</button><input hidden ref={fileRef} type="file" accept="image/*" onChange={event => { const file = event.target.files?.[0]; if (file) processFile(file); event.currentTarget.value = ""; }} /></div>
-            {error && <div className="r2-alert" role="alert">{error}</div>}
-            <details className="r2-help"><summary><CircleHelp size={16} aria-hidden="true" /> Cách giữ đúng hướng sáu mặt</summary><p>Luôn trở về cách cầm ban đầu sau mỗi ảnh. F hướng về bạn, U ở trên. Chụp các mặt bên với cùng cạnh trên; khi chụp U, để cạnh F ở dưới ảnh; khi chụp D, để cạnh F ở trên ảnh.</p><p>Hai màu đối diện theo bộ màu chuẩn: trắng–vàng, đỏ–cam, xanh lá–xanh dương. Rubik 2×2 không có tâm để làm mốc.</p></details>
-          </div></div>
-          <div className="r2-input-foot"><div className="r2-counts" aria-label="Số ô của mỗi màu">{COLOR_KEYS.map(color => <span key={color} className={validation.counts[color] !== 4 ? "is-incomplete" : ""}><i style={{ background: COLORS[color].hex }} /><span>{COLORS[color].label}</span><b>{validation.counts[color]}/4</b></span>)}</div><button type="button" className="r2-button r2-primary" disabled={!ready} onClick={() => { stopCamera(); setError(""); setMessage(""); setStage("review"); }}>Kiểm tra khối <ChevronRight size={17} aria-hidden="true" /></button></div>
-          {confirmed.length === 6 && !validation.ok && <div className="r2-alert" role="alert">{validation.errors.map(item => <p key={item}>{item}</p>)}<p>Chọn mặt để sửa màu hoặc xoay ảnh màu 90°, rồi xác nhận lại.</p></div>}
-        </section>
-        <section className="r2-panel r2-overview"><div><span className="r2-eyebrow">ĐỐI CHIẾU</span><h2>Khối của bạn khi trải phẳng</h2><p>Tất cả các mặt được nhìn từ ngoài vào. Bấm tên mặt để chỉnh màu.</p></div><CubeNet faces={faces} activeFace={currentFace} onFace={selectFace} /></section>
-      </>}
+      {stage === 3 && <section className="r2-panel"><div className="r2-stage-title"><span className="r2-eyebrow">BƯỚC 3 · CÁCH CẦM KHỐI</span><h2 ref={stageHeading} tabIndex={-1}>Chọn mặt hướng về bạn</h2><p>Chọn một mặt làm mặt chính. Hình khối và toàn bộ lời giải sẽ xoay theo cách cầm này.</p></div><div className="r2-main-layout"><div><div className="r2-main-options" role="group" aria-label="Chọn mặt chính">{SCAN_STEPS.map((s, i) => <button type="button" key={s.face} aria-pressed={front === s.face} onClick={() => selectMain(s.face)}><ColorFace colors={faces[s.face]} label={`Mặt ${i + 1}`} /><span><b>Mặt {i + 1}</b><small>{FACE_NAMES[s.face]} lúc quét</small></span>{front === s.face && <Check size={18} aria-hidden="true" />}</button>)}</div><label className="r2-up-choice">Mặt đặt ở trên<select value={up} onChange={event => { clearSolution(); setUp(event.target.value as FaceKey); }}>{adjacentUpFaces(front).map(face => <option key={face} value={face}>{FACE_NAMES[face]} lúc quét · mặt {SCAN_STEPS.findIndex(s => s.face === face) + 1}</option>)}</select></label><div className="r2-holding-reference"><div><ColorFace colors={oriented.F} label="Mặt chính" /><span>Mặt chính hướng về bạn</span></div><div><ColorFace colors={oriented.U} label="Mặt trên" /><span>Mặt đặt ở trên</span></div></div></div><Cube3D key={`${front}-${up}`} faces={oriented} /></div><div className="r2-panel-foot"><button type="button" className="r2-button r2-secondary" onClick={() => go(2)}><ChevronLeft size={18} /> Xem lại màu</button><button type="button" className="r2-button r2-primary" disabled={!ready} onClick={solve}>Tạo hướng dẫn xoay <ChevronRight size={18} /></button></div></section>}
 
-      {stage === "review" && <section className="r2-panel"><div className="r2-panel-head"><div><span className="r2-eyebrow">SẴN SÀNG XOAY</span><h2 tabIndex={-1} ref={headingRef}>Kiểm tra cách cầm khối</h2><p>F luôn hướng về bạn, U luôn ở trên. Lời giải giữ nguyên hệ mặt này từ đầu đến cuối.</p></div><span className="r2-badge r2-valid"><CheckCircle2 size={17} aria-hidden="true" /> Khối hợp lệ</span></div><div className="r2-review-layout"><div className="r2-cube-stage"><CubeView faces={faces} /><p>F: mặt trước · U: mặt trên · R: mặt phải</p></div><div><h3>Đối chiếu đủ sáu mặt</h3><CubeNet faces={faces} /><div className="r2-note"><b>Giữ cả khối cố định khi làm theo.</b><p>Ký hiệu U, R, F là vị trí mặt, không phải màu. Chiều kim đồng hồ được tính khi nhìn thẳng vào chính mặt đang xoay.</p></div></div></div><div className="r2-panel-foot"><button type="button" className="r2-button r2-secondary" onClick={goInput}>Sửa màu đã nhập</button><button type="button" className="r2-button r2-primary" onClick={beginSolve}>Tìm lời giải cho khối này</button></div></section>}
-
-      {stage === "solve" && <section className="r2-panel r2-solver"><div className="r2-panel-head"><div><span className="r2-eyebrow">LỜI GIẢI THEO KHỐI CỦA BẠN</span><h2 tabIndex={-1} ref={headingRef}>{solving ? "Đang tìm lời giải…" : complete ? "Sáu mặt đã đồng màu!" : "Chậm một chút. Đúng từng lượt."}</h2><p>{solving ? "Bộ giải chạy ngay trên thiết bị. Màu của bạn không được gửi lên máy chủ." : moves ? `${example ? "Khối từ sáu ảnh mẫu" : "Khối đã nhập"} · ${moves.length} lượt xoay${moves.length ? " · lượt 180° được tính là một lượt" : " · khối đã hoàn thành"}.` : "Kiểm tra thông báo bên dưới để tiếp tục."}</p></div><button type="button" className="r2-button r2-secondary" onClick={goInput}>Sửa màu</button></div>
-        {solving && <div className="r2-loading" role="status"><LoaderCircle className="r2-spin" size={30} /> Đang kiểm tra các lượt xoay…</div>}
-        {moves !== null && <><div className="r2-solve-layout"><div className="r2-cube-stage"><span className="r2-state-label">SAU {cursor}/{moves.length} LƯỢT XOAY</span><div className="r2-cube-comparison"><div className="r2-cube-before"><span>{nextMove ? `Trước ${nextMove}` : "Khối đã hoàn thành"}</span><CubeView faces={displayedFaces} activeFace={nextMove?.[0] as FaceKey | undefined} /></div>{nextMove && afterNextMove && <div className="r2-cube-after"><span>Đích sau {nextMove}</span><CubeView faces={afterNextMove} /></div>}</div><p>F hướng về bạn · U ở trên</p><details className="r2-state-net"><summary>Xem sơ đồ sáu mặt</summary><CubeNet faces={displayedFaces} activeFace={nextMove?.[0] as FaceKey | undefined} /></details></div><div className="r2-player">
-          <div className={`r2-move-cue${complete ? " is-complete" : ""}`} aria-live="polite" aria-atomic="true">{complete ? <><CheckCircle2 size={40} /><h3>{moves.length ? "Bạn đã đi hết lời giải" : "Khối này đã được giải"}</h3><p>{moves.length ? "Kiểm tra khối thật: mỗi mặt có bốn ô cùng màu. Bạn có thể xem lại bất kỳ lượt nào bên dưới." : "Sáu mặt đã đồng màu; không cần xoay thêm."}</p></> : <><span className="r2-eyebrow">TIẾP THEO · LƯỢT {cursor + 1}</span><div className="r2-current-move"><b className="r2-direction-notation">{nextMove}</b><MoveComparison move={nextMove!} faces={displayedFaces} after={afterNextMove} /></div><h3>{describeMove(nextMove!)}</h3><p>{nextMove![0] === "F" ? "Mũi tên được nhìn thẳng vào mặt trước F." : "Mũi tên chỉ tầng cần xoay khi nhìn từ mặt trước F."} Giữ nguyên vị trí cả khối.</p></>}</div>
-          <div className="r2-step-controls"><button type="button" className="r2-button r2-secondary" disabled={!cursor} onClick={() => setStep(cursor - 1)}><ChevronLeft size={18} aria-hidden="true" /> Lùi 1 lượt</button><button type="button" className="r2-button r2-primary" disabled={complete} onClick={() => setStep(cursor + 1)}>Đã xoay {nextMove} <Check size={17} aria-hidden="true" /></button></div>
-          <div className="r2-play-controls"><button type="button" className="r2-button r2-secondary" disabled={!moves.length} onClick={() => { if (complete) setCursor(0); setPlaying(value => !value); }}>{playing ? <Pause size={17} aria-hidden="true" /> : <Play size={17} aria-hidden="true" />}{playing ? "Tạm dừng" : "Xem tự động"}</button><label>Tốc độ<select value={speed} onChange={event => setSpeed(Number(event.target.value))}><option value={1000}>1 giây / lượt</option><option value={1800}>1,8 giây / lượt</option><option value={3000}>3 giây / lượt</option></select></label><button type="button" className="r2-icon-button" disabled={!cursor} aria-label="Xem lại từ đầu" onClick={() => setStep(0)}><RotateCcw size={18} /></button></div><p className="r2-muted">Chế độ tự động chỉ chạy mô phỏng. Tạm dừng để xoay khối thật theo từng lượt.</p>
-        </div></div>
-        {!!moves.length && <div className="r2-sequence"><div className="r2-section-label"><h3>Toàn bộ lời giải</h3><button type="button" className="r2-text-button" onClick={async () => { try { await navigator.clipboard.writeText(moves.join(" ")); setMessage("Đã sao chép lời giải."); } catch { setMessage(`Lời giải: ${moves.join(" ")}`); } }}><Copy size={16} aria-hidden="true" /> Sao chép</button></div><p className="r2-sequence-hint">Màu mặt trước F sau mỗi lượt xoay</p><div className="r2-move-tokens">{moves.map((move, i) => <button type="button" key={i} aria-current={cursor === i ? "step" : undefined} className={i < cursor ? "is-done" : ""} onClick={() => setStep(i)} aria-label={`Xem trước lượt ${i + 1}: ${move}`}><small>{i + 1}</small><b>{move}</b><span className="r2-step-colors" aria-label={`Mặt F sau lượt ${i + 1}: ${frames[i + 1].F.map(color => COLORS[color].label).join(", ")}`}>{frames[i + 1].F.map((color, cell) => <span key={cell} style={{ background: COLORS[color].hex, color: COLORS[color].ink }}>{COLORS[color].short}</span>)}</span>{i < cursor && <Check size={12} aria-hidden="true" />}</button>)}</div><p className="r2-muted">Bấm một lượt để đối chiếu màu trước và sau lượt đó. Dấu ′: ngược chiều · số 2: nửa vòng 180°.</p></div>}</>}
-        {!solving && moves === null && <button type="button" className="r2-button r2-primary" onClick={beginSolve}>Thử tìm lời giải lại</button>}
+      {stage === 4 && <section className="r2-guide"><header className="r2-panel r2-guide-intro"><span className="r2-eyebrow">BƯỚC 4 · LÀM THEO TỪNG NHÓM</span><h2 ref={stageHeading} tabIndex={-1}>Cuộn xuống, xoay lần lượt.</h2><p>Giữ nguyên mặt chính và mặt trên như hình. Mỗi lượt đều có màu trước/sau để đối chiếu; thực hiện từ trên xuống, không cần bấm chuyển lượt.</p><div className="r2-holding-reference"><div><ColorFace colors={oriented.F} label="Mặt chính" /><span>Mặt chính hướng về bạn</span></div><div><ColorFace colors={oriented.U} label="Mặt trên" /><span>Mặt đặt ở trên</span></div></div>{moves && moves.length > 0 && <nav className="r2-group-links" aria-label="Đi tới nhóm xoay">{groups.map((group, i) => <a key={group.start} href={`#r2-group-${i + 1}`}>Nhóm {i + 1} <small>Lượt {group.start + 1}–{group.start + group.moves.length}</small></a>)}</nav>}</header>
+        {solving && <div className="r2-panel r2-loading" role="status"><LoaderCircle size={28} className="r2-spin" /> Đang tạo hướng dẫn theo màu khối của bạn…</div>}
+        {moves && groups.map((group, groupIndex) => <section id={`r2-group-${groupIndex + 1}`} className="r2-guide-group" key={group.start}><header><span className="r2-eyebrow">NHÓM {groupIndex + 1} / {groups.length}</span><h2>Lượt {group.start + 1}–{group.start + group.moves.length}</h2><p>{group.moves.join("  ")} · làm lần lượt từ trái sang phải, từ trên xuống</p></header><div className="r2-guide-cards">{group.moves.map((move, localIndex) => { const index = group.start + localIndex; return <article className="r2-panel r2-guide-step" key={index} data-step={index + 1}><header><span>LƯỢT {index + 1} / {moves.length}</span><h3>{move}</h3><p>{describeMove(move)}</p></header><div className="r2-step-cubes"><figure><CubeView faces={frames[index]} /><figcaption>Trước lượt {index + 1}</figcaption></figure><figure><CubeView faces={frames[index + 1]} /><figcaption>Sau lượt {index + 1}</figcaption></figure></div><MoveComparison move={move} faces={frames[index]} after={frames[index + 1]} /><p className="r2-turn-note">Mũi tên nhìn từ mặt chính. Giữ nguyên cách cầm cả khối.</p><details className="r2-step-net"><summary>Đối chiếu sáu mặt sau lượt này</summary><CubeNet faces={frames[index + 1]} /></details></article>; })}</div></section>)}
+        {moves && <section className="r2-panel r2-finished"><CheckCircle2 size={32} /><h2>{moves.length ? "Sau lượt cuối, sáu mặt đồng màu." : "Khối này đã đồng màu."}</h2><p>{moves.length ? `Đã có đủ ${moves.length} lượt xoay trong ${groups.length} nhóm. Đối chiếu khối thật với sơ đồ bên dưới.` : "Bạn không cần thực hiện thêm lượt xoay nào."}</p><CubeNet faces={frames[frames.length - 1]} /><button type="button" className="r2-button r2-secondary" onClick={() => go(3)}>Đổi mặt chính</button></section>}
+        {moves && <MoveReference open={false} faces={oriented} source="khối của bạn ở đầu hướng dẫn" />}
+        {error && <div className="r2-alert" role="alert">{error}<button type="button" className="r2-button r2-secondary" onClick={solve}>Tạo hướng dẫn lại</button></div>}
       </section>}
-
-      {example && <details className="r2-panel r2-example-details"><summary><span><Sparkles size={18} aria-hidden="true" /> Sáu ảnh gốc được ghép như thế nào?</span><span className="r2-muted">Xem ảnh đối chiếu</span></summary><p>Lấy ảnh 6 làm mặt F. Dựa vào các màu ở cạnh lộ ra và kiểm tra tám viên góc, ảnh 1 được xoay 90° cho mặt U, ảnh 2 được xoay 270° cho mặt D. Hãy đối chiếu cách cầm này với khối thật.</p><div className="r2-example-gallery">{FACE_ORDER.map(face => { const { photo: number, rotation } = EXAMPLE_PHOTOS[face]; return <figure key={face}><div><img src={`/rubik/examples/face-${number}.webp`} width="480" height="480" loading="lazy" alt={`Ảnh ${number}: mặt ${face} · ${FACE_NAMES[face]}, đã xoay ${rotation} độ theo chiều kim đồng hồ`} style={{ transform: `rotate(${rotation}deg)` }} /></div><figcaption><b>{face} · {FACE_NAMES[face]}</b><span>Ảnh {number}{rotation ? ` · xoay ${rotation}°` : " · giữ nguyên"}</span></figcaption></figure>; })}</div></details>}
-      {error && stage !== "input" && <div className="r2-alert" role="alert">{error}</div>}
-      <div className="r2-status" role="status" aria-live="polite">{message}</div>
-      <footer className="r2-footer"><span>{saveStatus || "Ảnh được xử lý trên thiết bị của bạn"}</span><button type="button" className="r2-text-button" onClick={reset}><RotateCcw size={15} aria-hidden="true" /> Nhập khối mới</button></footer>
-    </div></main>}
-  </>;
+    </>}
+    {notice && <div className="r2-status" role="status">{notice}</div>}
+    <footer className="r2-footer"><span>{saveStatus || "Ảnh và màu được xử lý trên thiết bị"}</span><button type="button" className="r2-text-button" onClick={reset}><RotateCcw size={16} /> Quét khối mới</button></footer>
+  </div></main>;
 }

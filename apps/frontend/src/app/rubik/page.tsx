@@ -3,7 +3,7 @@ import RubikGuide from "../../rubik/RubikGuide";
 
 export const metadata: Metadata = {
   title: "Giải Rubik 2×2 theo từng lượt xoay",
-  description: "Nhập hoặc chụp sáu mặt Rubik 2×2, kiểm tra màu và nhận lời giải riêng với sơ đồ cập nhật từng lượt. Có sáu ảnh mẫu để thực hành.",
+  description: "Quét màu sáu mặt Rubik 2×2, xem khối 3D, chọn mặt chính và cuộn xem hướng dẫn xoay theo nhóm với màu trước/sau từng lượt.",
 };
 
 export const viewport: Viewport = { userScalable: true, maximumScale: 5 };

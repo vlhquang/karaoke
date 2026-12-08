@@ -5,7 +5,7 @@ export function CubeNet({ faces, activeFace, onFace }: { faces: Faces; activeFac
   return <div className="r2-net" aria-label="Sơ đồ sáu mặt, nhìn từ bên ngoài khối">
     {NET.map(face => <div className={`r2-net-face r2-net-${face}${activeFace === face ? " is-active" : ""}`} key={face}>
       {onFace ? <button type="button" className="r2-net-label" onClick={() => onFace(face)} aria-label={`Chỉnh mặt ${FACE_NAMES[face].toLowerCase()} ${face}`}>{face} · {FACE_NAMES[face]}</button> : <span className="r2-net-label">{face} · {FACE_NAMES[face]}</span>}
-      <div className="r2-net-stickers">{faces[face].map((color, index) => <span key={index} style={{ background: COLORS[color].hex, color: COLORS[color].ink }} aria-label={`${FACE_NAMES[face]}, ô ${index + 1}: ${COLORS[color].label}`}>{COLORS[color].short}</span>)}</div>
+      <div className="r2-net-stickers">{faces[face].map((color, index) => <span key={index} style={{ background: COLORS[color].hex }} aria-label={`${FACE_NAMES[face]}, ô ${index + 1}: ${COLORS[color].label}`} />)}</div>
     </div>)}
   </div>;
 }
@@ -26,11 +26,11 @@ export function CubeView({ faces, activeFace }: { faces: Faces; activeFace?: Fac
     <ellipse cx="158" cy="300" rx="109" ry="10" fill="currentColor" opacity=".06" />
     {surfaces.map(({ face, vertices }) => <g key={face}>
       {faces[face].map((color, index) => {
-        const points = cell(vertices, Math.floor(index / 2), index % 2), center = lerp(points[0], points[2], .5);
-        return <g key={index}><polygon points={points.map(p => p.join(",")).join(" ")} fill={COLORS[color].hex} stroke="#263c34" strokeWidth="5" strokeLinejoin="round" /><text x={center[0]} y={center[1] + 5} textAnchor="middle" fill={COLORS[color].ink} fontSize="14" fontWeight="700">{COLORS[color].short}</text></g>;
+        const points = cell(vertices, Math.floor(index / 2), index % 2);
+        return <polygon key={index} points={points.map(p => p.join(",")).join(" ")} fill={COLORS[color].hex} stroke="#263c34" strokeWidth="5" strokeLinejoin="round" aria-label={COLORS[color].label} />;
       })}
       {activeFace === face && <polygon points={vertices.map(p => p.join(",")).join(" ")} fill="none" stroke="#133f32" strokeWidth="3" strokeDasharray="7 5" strokeLinejoin="round" />}
-      <text x={face === "U" ? 158 : face === "F" ? 18 : 299} y={face === "U" ? 14 : 182} textAnchor="middle" fill="currentColor" fontSize="14" fontWeight="800">{face}</text>
+
     </g>)}
   </svg>;
 }

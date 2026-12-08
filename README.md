@@ -29,7 +29,7 @@ The portal uses a shared light Liquid Glass theme across its Next.js apps and st
 
 ## Rubik 2×2
 
-Mở `/rubik` để nhập sáu mặt, kiểm tra trạng thái và nhận lời giải riêng theo từng lượt xoay. Có bộ sáu ảnh mẫu, lấy màu từ ảnh/camera, sơ đồ cập nhật và tự lưu màu trên thiết bị. Xem [hướng dẫn và cách ghép ảnh mẫu](docs/rubik-2x2.md). Chạy `npm run test:rubik -w @karaoke/frontend` để kiểm tra bộ giải.
+Mở `/rubik` để quét sáu mặt theo thứ tự Trên → Trước → Trái → Trái → Trái → Dưới, xem khối 3D, chọn mặt chính và cuộn xem hướng dẫn xoay theo nhóm. Camera tự nhận màu; nút Tiếp theo lưu mặt vừa quét. Các lượt xoay hiển thị sẵn với màu trước/sau, không cần bấm chuyển từng lượt. Xem [hướng dẫn và cách ghép ảnh mẫu](docs/rubik-2x2.md). Chạy `npm run test:rubik -w @karaoke/frontend` để kiểm tra bộ giải.
 
 ## Bản đồ phong thuỷ
 

@@ -37,6 +37,25 @@ function clockwise(v: Vector, axis: Vector): Vector {
 const STICKERS = FACE_ORDER.flatMap(face => Array.from({ length: 4 }, (_, index) => ({ face, index, p: position(face, index), n: NORMALS[face] })));
 const key = (p: Vector, n: Vector) => `${p.join(",")}/${n.join(",")}`;
 const STICKER_LOOKUP = new Map(STICKERS.map((s, i) => [key(s.p, s.n), i]));
+
+export function adjacentUpFaces(front: FaceKey): FaceKey[] {
+  return FACE_ORDER.filter(face => dot(NORMALS[front], NORMALS[face]) === 0);
+}
+export const DEFAULT_UP: Record<FaceKey, FaceKey> = { F: "U", R: "U", B: "U", L: "U", U: "B", D: "F" };
+
+/** Change the holding orientation, including sticker rotation on all six faces. */
+export function reorientCube(faces: Faces, front: FaceKey, up: FaceKey): Faces {
+  if (!adjacentUpFaces(front).includes(up)) throw new Error("Mặt trên phải kề với mặt chính.");
+  const f = NORMALS[front], u = NORMALS[up];
+  const r: Vector = [u[1] * f[2] - u[2] * f[1], u[2] * f[0] - u[0] * f[2], u[0] * f[1] - u[1] * f[0]];
+  const transform = (v: Vector): Vector => [dot(v, r), dot(v, u), dot(v, f)];
+  const result = cloneFaces(faces);
+  for (const sticker of STICKERS) {
+    const target = STICKERS[STICKER_LOOKUP.get(key(transform(sticker.p), transform(sticker.n)))!];
+    result[target.face][target.index] = faces[sticker.face][sticker.index];
+  }
+  return result;
+}
 const PERMUTATIONS = Object.fromEntries(FACE_ORDER.map(face => [face, STICKERS.map(s => dot(s.p, NORMALS[face]) === 1 ? STICKER_LOOKUP.get(key(clockwise(s.p, NORMALS[face]), clockwise(s.n, NORMALS[face])))! : STICKER_LOOKUP.get(key(s.p, s.n))!)])) as Record<FaceKey, number[]>;
 
 /** Each face is viewed from outside the cube; cells are TL, TR, BL, BR. */
